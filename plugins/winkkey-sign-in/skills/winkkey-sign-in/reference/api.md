@@ -62,31 +62,43 @@ WinkKey redirects the person to `callbackUrl`. Your handler then calls:
 | `authTime` | When that face scan or passkey happened (unix ms). |
 | `winkAccessToken` | Only needed to call other Wink APIs as this person. Don't put it in the browser. |
 
-## 3. End the Wink session (optional, on sign-out)
+## 3. Sign-out (on sign-out)
 
 `POST /api/merchant/signout` with JSON:
 
 ```json
-{ "winkTag": "…" }
+{ "rid": "…", "winkTag": "…" }
 ```
 
 | Field | Meaning |
 |---|---|
-| `winkTag` | The person's Wink id (from `consumedBy.winkTag` at sign-in). Preferred. |
-| `userId` | Alternative — the WinkKey `userId` if you stored that instead. One of the two is required. |
+| `rid` | The sign-in link id you got from step 1 for this person's sign-in. Keep it in your session. Preferred: WinkKey then updates exactly that browser. |
+| `winkTag` | The person's Wink id (`consumedBy.winkTag`). Without `rid`, your app leaves their WinkKey sign-in in every browser. |
+| `userId` | Alternative to `winkTag`. At least one of `rid`, `winkTag`, `userId` is required. |
+| `everywhere` | Optional. `true` also signs them out of Wink (below); needs `winkTag` or `userId`. |
 
-Reply: `204 No Content`. Idempotent — a person with no live Wink session returns 204 too, so
-it's safe to call on every sign-out without a check first.
+Reply: `204 No Content`. Idempotent. Clear your own session cookie whatever the reply; a
+WinkKey hiccup shouldn't block it.
 
-**When to call:** on sign-out, if you want the next sign-in to show the face camera again.
-It ends the person's Wink session and their WinkKey single sign-on (section 4) in your key's
-environment. If you don't call it, the next "Sign in with Wink" may resume that session and
-send them straight back without another face match.
+**What it does:** WinkKey keeps a person signed in, in a browser, while at least one app they
+signed in to through it is still signed in there (a sign-in on winkkey.net itself counts as
+one). Your call takes your app off that list. While another app is still signed in, signing in
+to yours again goes straight in (with single sign-on on, section 4); when the last app signs
+out, their WinkKey sign-in ends and the next sign-in anywhere asks for a passkey or face scan.
+A face scan started from WinkKey is always a fresh scan, and a passkey is always a fresh Face
+ID or Touch ID check. Their Wink account itself is untouched. If you never call this, WinkKey's
+sign-in lasts until it times out (8 hours unused, 24 hours at most).
 
-**When to skip:** if the person uses Wink for several apps and signing out of yours
-shouldn't sign them out everywhere, or if your app has no sign-out (e.g. a single-use
-confirmation link). Clearing your own session cookie is always enough to end the person's
-session in your app.
+**When to call:** on every sign-out. Skip it only if your app has no sign-out (e.g. a
+single-use confirmation link). If your app needs a fresh check on every sign-in, add
+`prompt: "login"` to its sign-in links instead.
+
+**`everywhere: true`:** also signs the person out of Wink. It ends their WinkKey sign-in for
+every app in every browser, ends their Wink session, and drops the Wink token WinkKey holds for
+them, so their next sign-in anywhere asks for a face scan. For a "sign out of all devices" or
+"my account was compromised" button, not everyday sign-out. It doesn't end other apps' own
+sessions; nothing from WinkKey can. It works only for people who have signed in through one of
+your keys; anyone else gets `403 not_signed_in_through_your_app`.
 
 ## 4. Single sign-on across your apps (optional)
 
@@ -103,7 +115,7 @@ PATCH /api/merchant/settings
 ```
 
 `GET /api/merchant/settings` shows the current value. The developer can also switch it, see
-sign-in stats and rotate the key at `https://winkkey.net/manage`, signed in with the Wink ID
+sign-in stats and rotate the key in the WinkKey console at `https://winkkey.net/console`, signed in with the Wink ID
 the key is registered to. A link's own `sso` field overrides the key setting.
 
 It applies only when the person already signed in with WinkKey in the same browser, in the

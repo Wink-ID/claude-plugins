@@ -9,7 +9,9 @@ two API calls.
 
 ### 1. Get a WinkKey key
 
-Create one on the WinkKey portal. It starts with `wkey_`.
+[Register free](https://winkkey.net/register): sign in with your Wink ID, tell us about your
+app, and you get a stage key (it starts with `wkey_`) in about a minute. Your keys live in
+the [WinkKey console](https://winkkey.net/console).
 
 ### 2. Install the skill
 

@@ -32,6 +32,7 @@ export const PENDING_SECONDS = 600;
 
 export interface Session {
   winkTag: string;
+  rid?: string; // this sign-in on WinkKey, sent back on sign-out
   email: string | null;
   method: string | null;
   exp: number; // seconds since epoch
@@ -106,18 +107,21 @@ export async function readAuthRequest(rid: string) {
   return (await res.json()) as { status?: string; consumedBy?: { winkTag?: string | null; email?: string | null }; consumedMethod?: string | null };
 }
 
-/** End the person's Wink session, so the next sign-in shows the face camera again.
- *  Idempotent and fire-and-forget: a failure here shouldn't block the sign-out itself. */
-export async function endWinkSession(winkTag: string): Promise<void> {
+/** Tell WinkKey the person signed out of this app. WinkKey keeps them signed in while another
+ *  app is still signed in in that browser, and ends its sign-in when the last one signs out (the
+ *  next sign-in then asks for a passkey or face scan). Their Wink account is untouched.
+ *  { everywhere: true } is only for a "sign out of all devices" button: it also signs them out of
+ *  Wink. Idempotent and fire-and-forget: a failure here shouldn't block the sign-out itself. */
+export async function signOutAtWinkKey(s: Pick<Session, "winkTag" | "rid">, opts: { everywhere?: boolean } = {}): Promise<void> {
   try {
     await fetch(`${WINKKEY}/api/merchant/signout`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey()}` },
-      body: JSON.stringify({ winkTag }),
+      body: JSON.stringify({ winkTag: s.winkTag, ...(s.rid ? { rid: s.rid } : {}), ...(opts.everywhere ? { everywhere: true } : {}) }),
       cache: "no-store",
     });
   } catch (e) {
-    console.warn("[endWinkSession] couldn't reach WinkKey:", e instanceof Error ? e.message : e);
+    console.warn("[signOutAtWinkKey] couldn't reach WinkKey:", e instanceof Error ? e.message : e);
   }
 }
 
@@ -186,7 +190,7 @@ export async function GET(req: NextRequest) {
       else {
         res = NextResponse.redirect(`${APP_URL}${pending.returnTo}`); // APP_URL, never req.url
         const exp = Math.floor(Date.now() / 1000) + SESSION_HOURS * 3600;
-        res.cookies.set(SESSION_COOKIE, seal({ winkTag, email: r.consumedBy?.email ?? null, method: r.consumedMethod ?? null, exp }), cookieOptions(SESSION_HOURS * 3600));
+        res.cookies.set(SESSION_COOKIE, seal({ winkTag, rid: pending.rid, email: r.consumedBy?.email ?? null, method: r.consumedMethod ?? null, exp }), cookieOptions(SESSION_HOURS * 3600));
       }
     } catch (e) {
       console.error("[sign-in/complete]", e instanceof Error ? e.message : e);
@@ -202,16 +206,15 @@ export async function GET(req: NextRequest) {
 
 ```ts
 import { NextResponse } from "next/server";
-import { APP_URL, SESSION_COOKIE, cookieOptions, endWinkSession } from "@/lib/winkkey";
+import { APP_URL, SESSION_COOKIE, cookieOptions, signOutAtWinkKey } from "@/lib/winkkey";
 import { getSession } from "@/lib/session";
 
 /** POST only, so a link on another site can't sign anyone out. */
 export async function POST() {
-  // Also end the person's Wink session so the next sign-in shows the face camera again.
-  // Remove these two lines if your app is one of several the person signs into with Wink
-  // and signing out here shouldn't sign them out everywhere.
+  // Tell WinkKey: their WinkKey sign-in ends once no app is signed in, so the next sign-in asks
+  // for a passkey or face scan. They stay signed in to Wink itself.
   const s = await getSession();
-  if (s) await endWinkSession(s.winkTag);
+  if (s) await signOutAtWinkKey(s);
 
   const res = NextResponse.redirect(`${APP_URL}/signin?signed_out=1`, 303);
   res.cookies.set(SESSION_COOKIE, "", cookieOptions(0));

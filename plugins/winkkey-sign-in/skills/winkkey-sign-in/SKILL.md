@@ -20,8 +20,8 @@ WinkKey ─ redirect ─► GET /api/sign-in/complete ─ GET /api/merchant/auth
                       ◄────── { status: "consumed", consumedBy: { winkTag, email } } ───┘
 browser ◄─ redirect to the page they wanted, session cookie set
 
-browser ─ POST /api/sign-out ─► app server ─ POST /api/merchant/signout ─► WinkKey  (optional)
-        ◄─ session cookie cleared, redirect to /signin ◄──────── 204 ────────────────┘
+browser ─ POST /api/sign-out ─► app server ─ POST /api/merchant/signout { winkTag, rid } ─► WinkKey
+        ◄─ session cookie cleared, redirect to /signin ◄──────────── 204 ─────────────────┘
 ```
 
 ## Reference files
@@ -49,10 +49,12 @@ already exists, ask whether Wink replaces it or sits next to it before changing 
 Settings go in the app's local env file (`.env.local` for Next.js, `.env` otherwise).
 Make sure that file is in `.gitignore` before writing to it.
 
-- `WINKKEY_API_KEY`: ask the developer for their key from the WinkKey portal. Tell them
-  they can paste it into the env file themselves (`WINKKEY_API_KEY=wkey_…`) or paste it
-  in the chat for you to write. Never repeat the key back, print it, log it or put it in
-  code or commits. If they don't have one yet: get it on the WinkKey portal first.
+- `WINKKEY_API_KEY`: ask the developer for their WinkKey key (it starts with `wkey_`; they
+  find their keys in the WinkKey console, https://winkkey.net/console). Tell them they can
+  paste it into the env file themselves (`WINKKEY_API_KEY=wkey_…`) or paste it in the chat
+  for you to write. Never repeat the key back, print it, log it or put it in code or
+  commits. If they don't have one yet: they register free at https://winkkey.net/register
+  (sign in with their Wink ID, a short form, and a stage key appears in about a minute).
 - `SESSION_SECRET`: generate it yourself (`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`)
   and write it to the env file without showing it.
 - `PUBLIC_BASE_URL`: the https address people reach the app at (`http://localhost:<port>` locally, see step 4).
@@ -71,14 +73,16 @@ Follow the framework reference. The default build is:
   a `/signin` page with a "Sign in with Wink" button, and protection on every page that
   needs a signed-in person (a request filter sending others to `/signin?return_to=…`, plus
   a session check in each protected page or handler).
-- **Sign-out:** the default clears the local session AND calls `/api/merchant/signout` so
-  the next sign-in shows the face camera again. If the app is one of several the person
-  signs into with Wink (so signing out of one shouldn't sign them out everywhere), remove
-  the WinkKey call — the inline comment points at the three lines to delete.
+- **Sign-out:** clears the local session AND calls `/api/merchant/signout` with the sign-in's
+  `rid` (kept in the session). WinkKey keeps the person signed in while another app is still
+  signed in in that browser and ends its sign-in when the last one signs out, so the next
+  sign-in asks for a passkey or face scan. Their Wink account is untouched. If the app needs a
+  fresh check on every sign-in (shared devices, approvals), add `prompt: "login"` to its sign-in
+  links. Only for a "sign out of all devices" button, add `"everywhere": true` (`api.md` §3).
 - **Single sign-on (optional):** ask "Will the same people use more than one of your apps
   with Wink?" If yes, they can turn on single sign-on for each app's key, with no code
   change: `PATCH /api/merchant/settings` with `{ "ssoEnabled": true }` (see `api.md`
-  section 4), or the switch at winkkey.net/manage. Then someone signed in to one app goes
+  section 4), or the switch in the WinkKey console (winkkey.net/console). Then someone signed in to one app goes
   straight into the next. Add `prompt: "login"` to sign-in links that approve payments or
   admin actions so those always ask for a fresh face scan. Default: leave it off.
 - **Identity:** use `winkTag` as the person's id (stable for that person); `email` is for

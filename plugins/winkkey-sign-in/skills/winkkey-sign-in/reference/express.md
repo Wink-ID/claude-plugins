@@ -57,7 +57,7 @@ export function safeReturnTo(v) {
   return typeof v === "string" && v.startsWith("/") && !v.startsWith("//") && !v.includes("://") && !v.startsWith("/api/") ? v : "/";
 }
 
-/** The signed-in person ({ winkTag, email, method, exp }) or null. */
+/** The signed-in person ({ winkTag, rid, email, method, exp }) or null. */
 export const getSession = (req) => unseal(readCookie(req, SESSION_COOKIE));
 
 /** Express middleware for protected pages and APIs. */
@@ -105,7 +105,7 @@ export function mountWinkSignIn(app) {
       const winkTag = poll.consumedBy?.winkTag;
       if (poll.status !== "consumed" || !winkTag) return fail(poll.status === "expired" ? "expired" : "not_completed");
       // Allowlist goes here (access-control.md): if (!allowed(poll.consumedBy?.email)) return fail("no_access");
-      setCookie(res, SESSION_COOKIE, seal({ winkTag, email: poll.consumedBy?.email ?? null, method: poll.consumedMethod ?? null, exp: now() + SESSION_HOURS * 3600 }), SESSION_HOURS * 3600);
+      setCookie(res, SESSION_COOKIE, seal({ winkTag, rid: pending.rid, email: poll.consumedBy?.email ?? null, method: poll.consumedMethod ?? null, exp: now() + SESSION_HOURS * 3600 }), SESSION_HOURS * 3600);
       res.redirect(`${APP_URL}${pending.returnTo}`); // APP_URL, never the request's host
     } catch (e) {
       console.error("[sign-in/complete]", e.message);
@@ -114,16 +114,17 @@ export function mountWinkSignIn(app) {
   });
 
   app.post("/api/sign-out", async (req, res) => {
-    // Also end the person's Wink session so the next sign-in shows the face camera again.
-    // Remove this block if your app is one of several the person signs into with Wink
-    // and signing out here shouldn't sign them out everywhere.
+    // Tell WinkKey, with this sign-in's rid: their WinkKey sign-in ends once no app is signed in,
+    // so the next sign-in asks for a passkey or face scan. They stay signed in to Wink itself.
+    // Add everywhere: true only for a "sign out of all devices" button (api.md section 3).
     const s = getSession(req);
     if (s) {
       try {
         await fetch(`${WINKKEY}/api/merchant/signout`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey()}` },
-          body: JSON.stringify({ winkTag: s.winkTag }),
+          body: JSON.stringify({ winkTag: s.winkTag, ...(s.rid ? { rid: s.rid } : {}) }),
+          signal: AbortSignal.timeout(5000),
         });
       } catch (e) {
         console.warn("[sign-out] couldn't reach WinkKey:", e.message);
