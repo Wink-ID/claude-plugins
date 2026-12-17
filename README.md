@@ -29,6 +29,14 @@ In your app's folder, in Claude Code:
 Claude asks for your key (paste it in the chat, or put `WINKKEY_API_KEY=wkey_…` in your
 `.env.local` / `.env` yourself), builds sign-in, and asks you to sign in once to check it.
 
+Already added Wink sign-in with an earlier version? Update the plugin
+(`/plugin marketplace update wink`), then ask Claude:
+
+> Update this app's Wink sign-in to the latest winkkey-sign-in skill.
+
+Version 1.4.0 adds the one-time return code: WinkKey hands a code to the browser that
+confirmed, and your app swaps it for the result. Keys made since 16 December 2026 need it.
+
 Local testing works straight on `http://localhost`: WinkKey sends people back to your
 local dev server, so no tunnel is needed. Use https once the app is live.
 

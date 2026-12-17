@@ -93,15 +93,26 @@ export function mountWinkSignIn(app) {
     }
   });
 
+  // WinkKey sends the browser that confirmed here with ?rid=…&code=…. Sign in only when the rid
+  // is this browser's pending sign-in, and only with the result of swapping the one-time code.
   app.get("/api/sign-in/complete", async (req, res) => {
     const pending = unseal(readCookie(req, PENDING_COOKIE));
     setCookie(res, PENDING_COOKIE, "", 0); // single use
-    const fail = (code) => res.redirect(`${APP_URL}/signin?signin_error=${code}`);
-    if (!pending) return fail("expired");
+    const fail = (reason) => res.redirect(`${APP_URL}/signin?signin_error=${reason}`);
+    const rid = typeof req.query.rid === "string" ? req.query.rid : null;
+    const code = typeof req.query.code === "string" ? req.query.code : null;
+    if (!code) return fail(pending ? "not_completed" : "expired");
+    if (!pending || rid !== pending.rid) return fail("other_browser"); // not started in this browser
     try {
-      const r = await fetch(`${WINKKEY}/api/merchant/auth-request/${encodeURIComponent(pending.rid)}`, { headers: { Authorization: `Bearer ${apiKey()}` } });
-      if (!r.ok) throw new Error(`WinkKey couldn't read the sign-in (${r.status})`);
-      const poll = await r.json();
+      // The code works once, for 2 minutes: swap it first.
+      const r = await fetch(`${WINKKEY}/api/merchant/auth-request/${encodeURIComponent(pending.rid)}?action=exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey()}` },
+        body: JSON.stringify({ code }),
+      });
+      const poll = await r.json().catch(() => ({}));
+      if (r.status === 400 && poll.error?.startsWith("code_")) return fail(poll.error === "code_invalid" ? "not_completed" : "expired");
+      if (!r.ok) throw new Error(`WinkKey couldn't finish the sign-in (${r.status})`);
       const winkTag = poll.consumedBy?.winkTag;
       if (poll.status !== "consumed" || !winkTag) return fail(poll.status === "expired" ? "expired" : "not_completed");
       // Allowlist goes here (access-control.md): if (!allowed(poll.consumedBy?.email)) return fail("no_access");
@@ -151,6 +162,7 @@ const ERRORS = {
   not_completed: "WinkKey didn't finish the sign-in. Please try again.",
   winkkey: "We couldn't reach WinkKey. Please try again in a minute.",
   no_access: "This Wink account doesn't have access. Ask the app's owner to add you.",
+  other_browser: "This sign-in can't finish here. It was started in a different browser, or it was already used. Please start again in this browser.",
 };
 app.get("/signin", (req, res) => {
   const returnTo = safeReturnTo(req.query.return_to);

@@ -70,7 +70,9 @@ completes the invite is linked to that person.
 - `/api/invite/start`: re-check the code, create the auth-request (with `kind: "enroll"` when
   asked, and a longer `ttlSeconds`, e.g. 2 days, since enrolment takes time), remember the
   invite id with the `rid`, redirect to WinkKey.
-- Complete handler for an invite: invite missing, used or expired → error; the `winkTag`
+- Complete handler for an invite: check the returned `rid` and swap the one-time code exactly
+  as the normal complete handler does (`api.md` section 2); then invite missing, used or
+  expired → error; the `winkTag`
   already belongs to a different user → error; otherwise use the invited user, mark the code
   used, save the `winkTag`, open the session.
 - Keep `/signin/invite` and `/api/invite/` public in the request filter.

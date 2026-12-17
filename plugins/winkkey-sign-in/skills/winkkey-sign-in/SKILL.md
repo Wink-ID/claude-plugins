@@ -1,22 +1,26 @@
 ---
 name: winkkey-sign-in
 description: >-
-  Add "Sign in with Wink" (WinkKey biometric sign-in: selfie, Face ID, Touch ID or passkey) to a web app. Use when the user asks to add Wink or WinkKey sign-in or login, has a WinkKey API key (starts with wkey_) to set up, wants to protect pages behind Wink sign-in, wants single sign-on across several apps that use WinkKey, or is debugging a WinkKey sign-in that fails, loops or signs in the wrong person.
+  Add "Sign in with Wink" (WinkKey biometric sign-in: selfie, Face ID, Touch ID or passkey) to a web app. Use when the user asks to add Wink or WinkKey sign-in or login, has a WinkKey API key (starts with wkey_) to set up, wants to protect pages behind Wink sign-in, wants single sign-on across several apps that use WinkKey, is updating an app's existing WinkKey sign-in to the one-time return code, or is debugging a WinkKey sign-in that fails, loops or signs in the wrong person.
 ---
 
 # Sign in with Wink
 
+Skill version 1.4.0 (adds the one-time return code).
+
 WinkKey is Wink's hosted biometric sign-in. Your server asks WinkKey for a sign-in link,
 the person confirms on winkkey.net with a selfie, Face ID, Touch ID or a passkey, WinkKey
-sends them back to your app, and your server asks WinkKey who it was. There is no SDK to
-install: it is two HTTPS calls with the developer's WinkKey API key. The app then keeps
-its own session.
+sends them back to your app with a one-time code, and your server swaps that code for who
+it was. There is no SDK to install: it is two HTTPS calls with the developer's WinkKey API
+key. The app then keeps its own session.
 
 ```
 browser ─ GET /api/sign-in/start ─► app server ─ POST /api/merchant/auth-request ─► WinkKey
         ◄─ redirect to WinkKey link (pending cookie) ◄────────── { rid, url } ───────────┘
 person confirms on winkkey.net
-WinkKey ─ redirect ─► GET /api/sign-in/complete ─ GET /api/merchant/auth-request/{rid} ─► WinkKey
+WinkKey ─ redirect ─► GET /api/sign-in/complete?rid=…&code=…
+                      app checks rid = the pending cookie's rid, then
+                      POST /api/merchant/auth-request/{rid}?action=exchange { code } ─► WinkKey
                       ◄────── { status: "consumed", consumedBy: { winkTag, email } } ───┘
 browser ◄─ redirect to the page they wanted, session cookie set
 
@@ -85,10 +89,40 @@ Follow the framework reference. The default build is:
   section 4), or the switch in the WinkKey console (winkkey.net/console). Then someone signed in to one app goes
   straight into the next. Add `prompt: "login"` to sign-in links that approve payments or
   admin actions so those always ask for a fresh face scan. Default: leave it off.
+- **The one-time return code (required):** when the person confirms, WinkKey sends that
+  browser, and only that browser, back to the callback with `?rid=…&code=…`. The complete
+  handler signs someone in only when the `rid` matches the one in this browser's pending
+  cookie, and then only with the result of swapping the `code` (`api.md` section 2). No code,
+  a different `rid`, or a failed swap: send them back to `/signin` to start again. Never fall
+  back to reading the link another way. This is what stops someone from starting a sign-in,
+  sending the link to someone else, and getting signed in as that person when they confirm.
 - **Identity:** use `winkTag` as the person's id (stable for that person); `email` is for
   display and allowlists.
 
 Keep the developer's existing styles: make the sign-in page look like the rest of their app.
+
+### Updating an app built with an earlier version of this skill
+
+Versions before 1.4.0 read the person with `GET /api/merchant/auth-request/{rid}` on the
+return. Keys made since 16 December 2026 return only the status there, so the sign-in finishes on
+WinkKey and then fails in the app with "WinkKey didn't finish the sign-in". Older keys keep
+working until Wink switches them over. To update:
+
+1. Find the complete handler (usually `/api/sign-in/complete`) and the WinkKey helper it calls.
+2. Replace the read with the swap: read `rid` and `code` from the return address, check `rid`
+   against the pending cookie (or wherever the app keeps the sign-in's `rid`), then
+   `POST /api/merchant/auth-request/{rid}?action=exchange` with `{ "code": "…" }`. Take the
+   handler from the framework reference and keep the app's own extras (allowlist, user
+   lookup, roles, logging, sign-out reporting, whatever else it does after `consumed`). The
+   swap returns the same fields the read did, `winkAccessToken` included. If the app is plain
+   JavaScript or signs its cookies its own way, port the logic and keep its own helpers.
+   Delete the old read helper so nothing can fall back to it.
+3. Add the `other_browser` message to the sign-in page's error list (`api.md`, error codes).
+4. Every other flow that creates a link WITH a `callbackUrl` and reads its result (invites,
+   enrolment, step-up checks, a second sign-in path) needs the same swap. Links made WITHOUT a
+   `callbackUrl` (a QR code shown for another device, a link sent by message) carry no code;
+   leave their polling as it is.
+5. Sign in once to check it (step 4 below). It works the same on keys switched over or not.
 
 ### 4. Run it and sign in once
 
@@ -115,10 +149,27 @@ If it fails, use the troubleshooting list below.
 
 - **Sign-in loops back to `/signin`:** the session cookie was dropped. Usually `Secure`
   cookies over plain http, or `PUBLIC_BASE_URL` not matching the address in the browser.
-- **"took too long / already used":** the pending cookie is missing (different address for
-  start and complete, cookies blocked) or more than 10 minutes passed.
+- **"took too long / already used" (`expired`):** no code and no pending cookie, the link ran
+  out (more than 10 minutes), or the swap said the code was used or over 2 minutes old.
 - **Redirects go to `0.0.0.0` or an internal host:** behind a proxy or container host,
   `req.url` is the internal address. Build every redirect from `PUBLIC_BASE_URL`.
+- **Sign-in finishes on WinkKey, then the app says "WinkKey didn't finish the sign-in":** the
+  app reads the result with `GET /api/merchant/auth-request/{rid}` instead of swapping the
+  code. On keys that require the return code that read has `returnCodeRequired: true` and no
+  `consumedBy`. Swap the code (see "Updating an app built with an earlier version").
+- **"can't finish here" (`other_browser`):** a code came back but this browser has no
+  pending sign-in for it. Three causes:
+  - The person confirmed in a different browser or device from the one that started (or
+    in an email or chat app's own browser). They start again and finish in one browser.
+    This is the protection working; don't work around it.
+  - They reloaded the return page after it already ran (the pending cookie is single use).
+    Harmless: they start again.
+  - It happens every time, even in one browser: the pending cookie is being lost. Check that
+    `PUBLIC_BASE_URL` matches the address in the browser exactly (`localhost` and
+    `127.0.0.1` are different sites), and that cookies aren't `Secure` over plain http.
+- **`code_expired` / `code_used` from the swap:** the code works once, for 2 minutes. Two
+  requests to the return address at once (a double redirect, a link prefetcher) or a slow
+  server cause this. Swap as the first thing the complete handler does.
 - **WinkKey returns 401/403:** wrong or missing key, or a key for a different Wink
   environment (each key belongs to one environment, e.g. test or production; a Wink ID
   made in one doesn't exist in the other).

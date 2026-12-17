@@ -12,7 +12,7 @@ project doesn't define it.
 | `lib/winkkey.ts` | WinkKey calls, signed cookies, settings |
 | `lib/session.ts` | `getSession()` / `requireSession()` for pages and handlers |
 | `app/api/sign-in/start/route.ts` | Starts sign-in, redirects to WinkKey |
-| `app/api/sign-in/complete/route.ts` | WinkKey returns here; sets the session |
+| `app/api/sign-in/complete/route.ts` | WinkKey returns here with a one-time code; swaps it and sets the session |
 | `app/api/sign-out/route.ts` | Ends the session (POST) |
 | `app/signin/page.tsx` | "Sign in with Wink" page |
 | `proxy.ts` (Next 16+) or `middleware.ts` (older) | Sends signed-out visitors to `/signin` |
@@ -98,13 +98,32 @@ export async function createAuthRequest(): Promise<{ rid: string; url: string }>
   return { rid: data.rid, url: data.url };
 }
 
-export async function readAuthRequest(rid: string) {
-  const res = await fetch(`${WINKKEY}/api/merchant/auth-request/${encodeURIComponent(rid)}`, {
-    headers: { Authorization: `Bearer ${apiKey()}` },
+export interface SignInResult {
+  status?: string;
+  consumedBy?: { winkTag?: string | null; email?: string | null };
+  consumedMethod?: string | null;
+  sso?: boolean;
+  authTime?: number;
+  /** Only to call other Wink APIs as this person, server side. */
+  winkAccessToken?: string | null;
+  winkAccessTokenExpiresAt?: string | null;
+  /** Set when the swap was refused: code_invalid, code_used or code_expired. */
+  error?: string;
+}
+
+/** Swap the one-time code WinkKey put on the return address for the result. WinkKey gives the
+ *  code only to the browser that confirmed; it works once, for 2 minutes. */
+export async function exchangeReturnCode(rid: string, code: string): Promise<SignInResult> {
+  const res = await fetch(`${WINKKEY}/api/merchant/auth-request/${encodeURIComponent(rid)}?action=exchange`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey()}` },
+    body: JSON.stringify({ code }),
     cache: "no-store",
   });
-  if (!res.ok) throw new Error(`WinkKey couldn't read the sign-in (${res.status})`);
-  return (await res.json()) as { status?: string; consumedBy?: { winkTag?: string | null; email?: string | null }; consumedMethod?: string | null };
+  const data = (await res.json().catch(() => ({}))) as SignInResult;
+  if (res.status === 400 && data.error?.startsWith("code_")) return data;
+  if (!res.ok) throw new Error(`WinkKey couldn't finish the sign-in (${res.status})`);
+  return data;
 }
 
 /** Tell WinkKey the person signed out of this app. WinkKey keeps them signed in while another
@@ -172,20 +191,28 @@ export async function GET(req: NextRequest) {
 
 ## `app/api/sign-in/complete/route.ts`
 
+WinkKey sends the browser that confirmed here with `?rid=…&code=…`. Sign in only when the
+`rid` is this browser's pending sign-in, and only with the result of swapping the code.
+
 ```ts
 import { NextResponse, type NextRequest } from "next/server";
-import { APP_URL, PENDING_COOKIE, SESSION_COOKIE, SESSION_HOURS, cookieOptions, readAuthRequest, seal, unseal } from "@/lib/winkkey";
+import { APP_URL, PENDING_COOKIE, SESSION_COOKIE, SESSION_HOURS, cookieOptions, exchangeReturnCode, seal, unseal } from "@/lib/winkkey";
 
 export async function GET(req: NextRequest) {
   const pending = unseal<{ rid: string; returnTo: string; exp: number }>(req.cookies.get(PENDING_COOKIE)?.value);
-  const fail = (code: string) => NextResponse.redirect(`${APP_URL}/signin?signin_error=${code}`);
+  const rid = req.nextUrl.searchParams.get("rid");
+  const code = req.nextUrl.searchParams.get("code");
+  const fail = (reason: string) => NextResponse.redirect(`${APP_URL}/signin?signin_error=${reason}`);
   let res: NextResponse;
-  if (!pending) res = fail("expired");
+  if (!code) res = fail(pending ? "not_completed" : "expired");
+  // A code for a sign-in this browser didn't start: never sign this browser in.
+  else if (!pending || rid !== pending.rid) res = fail("other_browser");
   else {
     try {
-      const r = await readAuthRequest(pending.rid);
+      const r = await exchangeReturnCode(pending.rid, code);
       const winkTag = r.consumedBy?.winkTag;
-      if (r.status !== "consumed" || !winkTag) res = fail(r.status === "expired" ? "expired" : "not_completed");
+      if (r.error) res = fail(r.error === "code_invalid" ? "not_completed" : "expired");
+      else if (r.status !== "consumed" || !winkTag) res = fail(r.status === "expired" ? "expired" : "not_completed");
       // Allowlist goes here (access-control.md): else if (!allowed(r.consumedBy?.email)) res = fail("no_access");
       else {
         res = NextResponse.redirect(`${APP_URL}${pending.returnTo}`); // APP_URL, never req.url
@@ -198,7 +225,7 @@ export async function GET(req: NextRequest) {
     }
   }
   res.cookies.set(PENDING_COOKIE, "", cookieOptions(0)); // single use
-  return res;
+  return res; // every outcome redirects, so the code never stays in the address bar
 }
 ```
 
@@ -236,6 +263,7 @@ const ERRORS: Record<string, string> = {
   not_completed: "WinkKey didn't finish the sign-in. Please try again.",
   winkkey: "We couldn't reach WinkKey. Please try again in a minute.",
   no_access: "This Wink account doesn't have access. Ask the app's owner to add you.",
+  other_browser: "This sign-in can't finish here. It was started in a different browser, or it was already used. Please start again in this browser.",
 };
 
 export default async function SignInPage({ searchParams }: { searchParams: Promise<{ return_to?: string; signin_error?: string; signed_out?: string }> }) {
